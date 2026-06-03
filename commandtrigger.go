@@ -70,12 +70,18 @@ func (t *CommandTrigger) Trigger(ctx context.Context, spec TriggerSpec) (Trigger
 	if strings.TrimSpace(t.Name) == "" {
 		return TriggerResult{}, fmt.Errorf("agentops: CommandTrigger requires Name")
 	}
+	openPR := "false"
+	if spec.OpenPR {
+		openPR = "true"
+	}
 	env := map[string]string{
 		"AGENTOPS_REPO":         spec.Repo,
 		"AGENTOPS_ISSUE_NUMBER": itoa(spec.IssueNumber),
 		"AGENTOPS_ISSUE_URL":    spec.IssueURL,
 		"AGENTOPS_FINGERPRINT":  spec.Fingerprint,
 		"AGENTOPS_TITLE":        spec.Title,
+		"AGENTOPS_KIND":         spec.Kind,
+		"AGENTOPS_OPEN_PR":      openPR,
 	}
 	if t.Background {
 		// Detach: run with a non-cancelable context so the parent request's

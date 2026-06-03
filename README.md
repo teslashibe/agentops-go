@@ -41,6 +41,31 @@ res, err := cap.Capture(ctx, agentops.ErrorEvent{
 
 See [`examples/quickstart`](./examples/quickstart).
 
+## User requests → code-aware tickets
+
+Beyond automated tool errors, `CaptureRequest` turns a free-text **bug report**
+or **feature request** into a ticket and dispatches a Cursor triage agent to
+enrich it with codebase context. Filing is deterministic + deduped; the agent
+only enriches the already-filed issue (it never races to create one).
+
+```go
+cap.CaptureRequest(ctx, agentops.Request{
+    Kind:     agentops.KindBug, // or KindFeature
+    Body:     "themls search returns empty for valid MLS numbers",
+    Reporter: "dev@local",
+})
+```
+
+With `EnablePipeline` + a `Trigger` (e.g. `CursorCloudTrigger`):
+
+- **bug** → agent comments affected files, root-cause hypothesis, repro, then
+  opens a fix PR that closes the issue.
+- **feature** → agent comments affected areas, a design sketch, and acceptance
+  criteria (no PR).
+
+`Capture` (structured `ErrorEvent`, templated) and `CaptureRequest` (free-text,
+agent-enriched) share the same dedupe + filer.
+
 ## The `ErrorEvent` contract
 
 This is the shared schema services emit (and the in-app feedback tools reuse):

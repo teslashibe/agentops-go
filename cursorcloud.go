@@ -112,9 +112,11 @@ func (c *CursorCloudTrigger) Trigger(ctx context.Context, spec TriggerSpec) (Tri
 		ref = "main"
 	}
 	body := cursorCreateRequest{
-		Prompt:           cursorPrompt{Text: spec.Prompt},
-		Repos:            []cursorRepo{{URL: c.repoURL(spec.Repo), StartingRef: ref}},
-		AutoCreatePR:     c.AutoCreatePR,
+		Prompt: cursorPrompt{Text: spec.Prompt},
+		Repos:  []cursorRepo{{URL: c.repoURL(spec.Repo), StartingRef: ref}},
+		// Per-call OpenPR (e.g. bug=yes, feature=no) takes precedence; the
+		// trigger's AutoCreatePR is a default for callers that don't set it.
+		AutoCreatePR:     spec.OpenPR || c.AutoCreatePR,
 		UsePrivateWorker: c.UsePrivateWorker,
 	}
 	if strings.TrimSpace(c.Model) != "" {

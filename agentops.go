@@ -141,20 +141,121 @@ func (c *Capturer) Capture(ctx context.Context, ev ErrorEvent) (Result, error) {
 	return res, nil
 }
 
-// maybeTrigger fires the fix pipeline when enabled, recording outcome on res.
-// Never returns an error: pipeline failures are non-fatal to capture.
+// CaptureRequest files (or dedupes onto) a GitHub ticket for a user-submitted
+// bug report or feature request, then — when the pipeline is enabled —
+// dispatches a triage agent to enrich the ticket with codebase context (and,
+// for bugs, open a fix PR). Filing is deterministic and deduped; the agent
+// only ever enriches the already-filed issue. Returns an error only when the
+// ticket cannot be filed.
+func (c *Capturer) CaptureRequest(ctx context.Context, req Request) (Result, error) {
+	repo := firstNonEmpty(req.Repo, c.cfg.Repo)
+	if repo == "" {
+		return Result{}, fmt.Errorf("agentops: no repo set (Config.Repo or Request.Repo required)")
+	}
+	if req.Kind != KindBug && req.Kind != KindFeature {
+		return Result{}, fmt.Errorf("agentops: request Kind must be %q or %q", KindBug, KindFeature)
+	}
+	if strings.TrimSpace(req.Body) == "" {
+		return Result{}, fmt.Errorf("agentops: request needs a Body")
+	}
+
+	fp := req.fingerprint()
+	res := Result{Fingerprint: fp}
+	key := repo + "\x00" + fp
+
+	unlock := c.dedupe.lock(key)
+	defer unlock()
+
+	existing, err := c.cfg.Filer.Find(ctx, repo, fp)
+	if err != nil {
+		return res, fmt.Errorf("agentops: dedupe search: %w", err)
+	}
+	if existing == nil {
+		if cached, ok := c.dedupe.get(key); ok {
+			existing = &cached
+		}
+	}
+
+	if existing != nil {
+		res.IssueNumber = existing.Number
+		res.IssueURL = existing.URL
+		if strings.EqualFold(existing.State, "closed") {
+			if err := c.cfg.Filer.Reopen(ctx, repo, existing.Number); err != nil {
+				return res, fmt.Errorf("agentops: reopen #%d: %w", existing.Number, err)
+			}
+			res.Action = ActionReopened
+		} else {
+			res.Action = ActionDeduped
+		}
+		if err := c.cfg.Filer.Comment(ctx, repo, existing.Number, requestDedupeComment(req, c.cfg.Now)); err != nil {
+			return res, fmt.Errorf("agentops: comment #%d: %w", existing.Number, err)
+		}
+		// Re-triage only a reopened item (the prior triage is stale); a still-
+		// open one already has triage in flight or done.
+		if res.Action == ActionReopened {
+			c.maybeTriageRequest(ctx, req, fp, repo, &res)
+		}
+		c.dedupe.put(key, Issue{Number: existing.Number, URL: existing.URL, State: "open"})
+		return res, nil
+	}
+
+	spec := IssueSpec{
+		Title:  renderRequestTitle(req),
+		Body:   renderRequestBody(req, fp, c.cfg.Now),
+		Labels: requestLabels(req, c.cfg.Labels),
+	}
+	issue, err := c.cfg.Filer.Create(ctx, repo, spec)
+	if err != nil {
+		return res, fmt.Errorf("agentops: create issue: %w", err)
+	}
+	res.Action = ActionCreated
+	res.IssueNumber = issue.Number
+	res.IssueURL = issue.URL
+	c.dedupe.put(key, *issue)
+
+	c.maybeTriageRequest(ctx, req, fp, repo, &res)
+	return res, nil
+}
+
+// maybeTriageRequest dispatches the triage/enrich agent when the pipeline is
+// enabled. Bugs request a fix PR; features are enrich-only.
+func (c *Capturer) maybeTriageRequest(ctx context.Context, req Request, fp, repo string, res *Result) {
+	if !c.cfg.EnablePipeline {
+		return
+	}
+	c.fireTrigger(ctx, TriggerSpec{
+		Repo:        repo,
+		IssueNumber: res.IssueNumber,
+		IssueURL:    res.IssueURL,
+		Fingerprint: fp,
+		Title:       renderRequestTitle(req),
+		Kind:        string(req.Kind),
+		OpenPR:      req.Kind == KindBug,
+		Prompt:      buildEnrichPrompt(req, fp, res.IssueURL),
+	}, res)
+}
+
+// maybeTrigger fires the fix pipeline for an automated tool error when the
+// pipeline is enabled, recording outcome on res.
 func (c *Capturer) maybeTrigger(ctx context.Context, ev ErrorEvent, fp, repo string, res *Result) {
 	if !c.cfg.EnablePipeline {
 		return
 	}
-	spec := TriggerSpec{
+	c.fireTrigger(ctx, TriggerSpec{
 		Repo:        repo,
 		IssueNumber: res.IssueNumber,
 		IssueURL:    res.IssueURL,
 		Fingerprint: fp,
 		Title:       renderTitle(ev),
+		Kind:        "error",
+		OpenPR:      true,
 		Prompt:      buildPrompt(ev, fp, res.IssueURL),
-	}
+	}, res)
+}
+
+// fireTrigger invokes the configured Trigger and records the outcome on res.
+// Never returns an error: pipeline failures are non-fatal to a capture.
+func (c *Capturer) fireTrigger(ctx context.Context, spec TriggerSpec, res *Result) {
 	tr, err := c.cfg.Trigger.Trigger(ctx, spec)
 	if err != nil {
 		res.PipelineErr = err.Error()
