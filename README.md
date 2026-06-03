@@ -114,11 +114,27 @@ docker run --rm \
   agentops-runner < prompt.txt
 ```
 
-## Custom backends
+## Filer backends
 
-`Filer` (GitHub) and `Trigger` (pipeline) are interfaces. The defaults are
-`GHFiler` (the `gh` CLI) and `NoopTrigger`. Implement your own to use the REST
-API, a queue, or a different agent.
+`Filer` is an interface; two implementations ship:
+
+- **`RESTFiler` (recommended for servers)** — talks to the GitHub REST API with
+  a token; no `gh`/`git` binary needed, so it runs in a minimal container:
+
+  ```go
+  agentops.New(agentops.Config{
+      Repo:  "teslashibe/smore",
+      Filer: agentops.NewRESTFiler(os.Getenv("GH_TOKEN")),
+  })
+  ```
+
+  Token needs Issues read/write on the repo (fine-grained PAT: *Issues* RW;
+  classic: `repo`).
+
+- **`GHFiler` (default)** — shells out to the [`gh` CLI](https://cli.github.com/);
+  convenient for local/CLI use where `gh` is already authenticated.
+
+`Trigger` (pipeline) is likewise an interface — swap in your own queue or agent.
 
 ## Development
 
