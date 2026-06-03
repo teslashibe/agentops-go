@@ -2,6 +2,7 @@ package agentops
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 )
 
@@ -24,6 +25,39 @@ func keyIsSensitive(key string) bool {
 		}
 	}
 	return false
+}
+
+var (
+	// reKVSecret masks `key=value` / `key: value` pairs whose key looks
+	// sensitive, in free text (error messages, logs).
+	reKVSecret = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|authorization|auth|cookie|credential|bearer|refresh[_-]?token)\b\s*[:=]\s*("[^"]*"|'[^']*'|\S+)`)
+	// reQuerySecret masks sensitive URL query parameters.
+	reQuerySecret = regexp.MustCompile(`(?i)([?&](?:password|secret|token|api[_-]?key|apikey|access[_-]?token|auth|sig|signature|key)=)[^&\s"]+`)
+	// reBearer masks `Bearer <token>` headers.
+	reBearer = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]{8,}`)
+	// reJWT masks JSON Web Tokens (three base64url segments).
+	reJWT = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b`)
+)
+
+// scrubText masks token-like secrets embedded in free text so they never land
+// in a (potentially public) issue body, title, or fix prompt. Conservative by
+// design — it targets recognizable secret shapes, not arbitrary values.
+func scrubText(s string) string {
+	if s == "" {
+		return s
+	}
+	s = reJWT.ReplaceAllString(s, redactedValue)
+	s = reBearer.ReplaceAllString(s, "Bearer "+redactedValue)
+	s = reQuerySecret.ReplaceAllString(s, "${1}"+redactedValue)
+	s = reKVSecret.ReplaceAllString(s, "${1}="+redactedValue)
+	return s
+}
+
+// scrubStringValue masks a leaf string value found under a non-sensitive key:
+// JWTs, bearer tokens, and URLs carrying secret query params still get masked.
+func scrubStringValue(s string) string {
+	out := scrubText(s)
+	return out
 }
 
 // redactInput parses raw JSON and recursively replaces values under sensitive
@@ -72,6 +106,10 @@ func redactValue(v any) any {
 			out[i] = redactValue(val)
 		}
 		return out
+	case string:
+		// Leaf string under a non-sensitive key may still embed a secret
+		// (token in a URL, a JWT). Scrub recognizable shapes.
+		return scrubStringValue(t)
 	default:
 		return v
 	}

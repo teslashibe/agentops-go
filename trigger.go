@@ -47,7 +47,7 @@ func buildPrompt(ev ErrorEvent, fp, issueURL string) string {
 	b.WriteString("You are fixing a bug surfaced by an automated agent tool error.\n\n")
 	fmt.Fprintf(&b, "Tracking issue: %s\n", issueURL)
 	fmt.Fprintf(&b, "Tool: %s\nPlatform: %s\nError code: %s\n", ev.Tool, ev.Platform, ev.Code)
-	fmt.Fprintf(&b, "Observed error:\n%s\n\n", strings.TrimSpace(ev.Message))
+	fmt.Fprintf(&b, "Observed error:\n%s\n\n", scrubText(strings.TrimSpace(ev.Message)))
 	b.WriteString("Tasks:\n")
 	b.WriteString("1. Reproduce and locate the root cause in the codebase.\n")
 	b.WriteString("2. Implement a minimal, well-tested fix.\n")

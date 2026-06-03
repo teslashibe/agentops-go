@@ -59,15 +59,18 @@ func (g *GHFiler) runner() execRunner {
 }
 
 // Find searches issues (any state) for the fingerprint marker embedded in the
-// body. Returns the most recent match or nil.
+// body, then confirms the exact marker is present before treating it as a
+// match. The confirmation step is essential: `gh --search` is tokenized
+// full-text, so it can surface issues that merely contain similar tokens; a
+// false positive would silently merge an unrelated bug onto the wrong ticket.
 func (g *GHFiler) Find(ctx context.Context, repo, fingerprint string) (*Issue, error) {
-	query := fingerprintMarker + fingerprint
+	marker := fingerprintMarker + fingerprint
 	args := []string{"issue", "list",
 		"-R", repo,
 		"--state", "all",
-		"--search", query,
-		"--limit", "10",
-		"--json", "number,url,state,title",
+		"--search", marker,
+		"--limit", "20",
+		"--json", "number,url,state,title,body",
 	}
 	out, err := g.runner()(ctx, g.bin(), args, "")
 	if err != nil {
@@ -78,18 +81,19 @@ func (g *GHFiler) Find(ctx context.Context, repo, fingerprint string) (*Issue, e
 		URL    string `json:"url"`
 		State  string `json:"state"`
 		Title  string `json:"title"`
+		Body   string `json:"body"`
 	}
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("agentops: parse gh issue list: %w", err)
 	}
-	if len(raw) == 0 {
-		return nil, nil
+	// gh returns newest first. Return the first whose body literally carries
+	// the marker (exact dedupe), ignoring search-rank false positives.
+	for _, r := range raw {
+		if strings.Contains(r.Body, marker) {
+			return &Issue{Number: r.Number, URL: r.URL, State: strings.ToLower(r.State), Title: r.Title}, nil
+		}
 	}
-	// gh returns newest first; pick the first that is actually a fingerprint
-	// match. The search is a full-text match so confirm via the marker once
-	// more is not possible here (no body in projection), so trust the search.
-	r := raw[0]
-	return &Issue{Number: r.Number, URL: r.URL, State: strings.ToLower(r.State), Title: r.Title}, nil
+	return nil, nil
 }
 
 // Create files a new issue. Labels are best-effort: gh fails the call if a
@@ -128,10 +132,11 @@ func (g *GHFiler) Reopen(ctx context.Context, repo string, number int) error {
 
 // ensureLabels creates any labels that don't yet exist. Best-effort: errors
 // (including "already exists") are ignored because Create will surface a real
-// failure if a label is genuinely unusable.
+// failure if a label is genuinely unusable. We deliberately omit --force so an
+// existing label keeps its color/description (no churn on every filing).
 func (g *GHFiler) ensureLabels(ctx context.Context, repo string, labels []string) {
 	for _, l := range labels {
-		args := []string{"label", "create", l, "-R", repo, "--force"}
+		args := []string{"label", "create", l, "-R", repo}
 		_, _ = g.runner()(ctx, g.bin(), args, "")
 	}
 }

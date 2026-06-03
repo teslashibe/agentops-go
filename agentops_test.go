@@ -213,6 +213,28 @@ func TestCapturePipelineGate(t *testing.T) {
 	}
 }
 
+func TestCaptureConcurrentSameErrorFilesOnce(t *testing.T) {
+	f := newFakeFiler()
+	c, _ := New(Config{Repo: "o/r", Filer: f, Now: fixedNow()})
+
+	const n = 12
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func() {
+			defer wg.Done()
+			if _, err := c.Capture(context.Background(), sampleEvent()); err != nil {
+				t.Errorf("capture: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if len(f.created) != 1 {
+		t.Fatalf("created %d issues under concurrency, want exactly 1", len(f.created))
+	}
+}
+
 func TestCaptureNoRepo(t *testing.T) {
 	c, _ := New(Config{Filer: newFakeFiler()})
 	if _, err := c.Capture(context.Background(), sampleEvent()); err == nil {

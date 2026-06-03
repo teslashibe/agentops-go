@@ -28,6 +28,10 @@ type Config struct {
 	EnablePipeline bool
 	// RedactBytes caps the rendered tool-input size in the ticket body.
 	RedactBytes int
+	// DedupeTTL is how long a freshly filed fingerprint is remembered
+	// in-process so rapid recurrences dedupe even before GitHub search
+	// indexes the issue. Defaults to 5m.
+	DedupeTTL time.Duration
 	// Now overrides the clock (tests). Defaults to time.Now.
 	Now func() time.Time
 }
@@ -35,7 +39,8 @@ type Config struct {
 // Capturer files tickets and optionally triggers fix pipelines. Construct with
 // New; safe for concurrent use as long as the Filer/Trigger are.
 type Capturer struct {
-	cfg Config
+	cfg    Config
+	dedupe *dedupeStore
 }
 
 // New validates cfg and returns a Capturer with defaults applied.
@@ -56,7 +61,7 @@ func New(cfg Config) (*Capturer, error) {
 		// Allowed only if the caller always sets ErrorEvent.Repo; we can't
 		// know that here, so warn lazily at Capture time instead of failing.
 	}
-	return &Capturer{cfg: cfg}, nil
+	return &Capturer{cfg: cfg, dedupe: newDedupeStore(cfg.DedupeTTL, cfg.Now)}, nil
 }
 
 // Capture files (or dedupes onto) a GitHub ticket for ev and, when the pipeline
@@ -74,9 +79,24 @@ func (c *Capturer) Capture(ctx context.Context, ev ErrorEvent) (Result, error) {
 	fp := Fingerprint(ev)
 	res := Result{Fingerprint: fp}
 
+	// Serialize concurrent captures of the same fingerprint so a burst of
+	// identical errors can't race past the Find→Create check (M1).
+	unlock := c.dedupe.lock(repo + "\x00" + fp)
+	defer unlock()
+
+	// Find is authoritative for the issue's current state (so a closed-then-
+	// recurring bug is correctly reopened). The in-process cache is only a
+	// fallback for the window where a just-filed issue isn't yet discoverable
+	// via GitHub's eventually-consistent search index — preventing a
+	// duplicate, not masking a state change.
 	existing, err := c.cfg.Filer.Find(ctx, repo, fp)
 	if err != nil {
 		return res, fmt.Errorf("agentops: dedupe search: %w", err)
+	}
+	if existing == nil {
+		if cached, ok := c.dedupe.get(repo + "\x00" + fp); ok {
+			existing = &cached
+		}
 	}
 
 	if existing != nil {
@@ -99,6 +119,7 @@ func (c *Capturer) Capture(ctx context.Context, ev ErrorEvent) (Result, error) {
 		if res.Action == ActionReopened {
 			c.maybeTrigger(ctx, ev, fp, repo, &res)
 		}
+		c.dedupe.put(repo+"\x00"+fp, Issue{Number: existing.Number, URL: existing.URL, State: "open"})
 		return res, nil
 	}
 
@@ -114,6 +135,7 @@ func (c *Capturer) Capture(ctx context.Context, ev ErrorEvent) (Result, error) {
 	res.Action = ActionCreated
 	res.IssueNumber = issue.Number
 	res.IssueURL = issue.URL
+	c.dedupe.put(repo+"\x00"+fp, *issue)
 
 	c.maybeTrigger(ctx, ev, fp, repo, &res)
 	return res, nil

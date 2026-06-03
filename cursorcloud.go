@@ -40,6 +40,9 @@ type CursorCloudTrigger struct {
 	// RepoURL maps "owner/name" → full clone URL. Empty defaults to GitHub
 	// https URLs.
 	RepoURLFunc func(repo string) string
+	// AuthScheme selects the Authorization header style: "basic" (default,
+	// matches the documented v1 `-u KEY:` curl examples) or "bearer".
+	AuthScheme string
 }
 
 func (c *CursorCloudTrigger) baseURL() string {
@@ -127,7 +130,13 @@ func (c *CursorCloudTrigger) Trigger(ctx context.Context, spec TriggerSpec) (Tri
 		return TriggerResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	// The Cloud Agents v1 API documents Basic auth (`-u KEY:`). Default to
+	// that; allow Bearer for forward-compat / alternative deployments.
+	if strings.EqualFold(strings.TrimSpace(c.AuthScheme), "bearer") {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	} else {
+		req.SetBasicAuth(c.APIKey, "")
+	}
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {

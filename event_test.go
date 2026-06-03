@@ -50,6 +50,44 @@ func TestRedactInputUnparseable(t *testing.T) {
 	}
 }
 
+func TestScrubTextMasksSecrets(t *testing.T) {
+	cases := []string{
+		`auth failed: token=ghp_abcdef1234567890`,
+		`Authorization: Bearer abc.def.ghijklmnop`,
+		`GET https://api.x.com/v1?access_token=secretvalue&id=5`,
+		`jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM.SflKxwRJSMeKKF2QT4`,
+		`password: hunter2`,
+	}
+	for _, in := range cases {
+		out := scrubText(in)
+		if !strings.Contains(out, redactedValue) {
+			t.Errorf("nothing masked in %q -> %q", in, out)
+		}
+	}
+	for _, leak := range []string{"ghp_abcdef1234567890", "secretvalue", "hunter2"} {
+		for _, in := range cases {
+			if strings.Contains(scrubText(in), leak) {
+				t.Errorf("secret %q leaked through scrub of %q", leak, in)
+			}
+		}
+	}
+}
+
+func TestScrubTextLeavesNormalTextAlone(t *testing.T) {
+	in := "themls: not found (listing 734 Nowita Pl)"
+	if got := scrubText(in); got != in {
+		t.Errorf("over-masked benign text: %q -> %q", in, got)
+	}
+}
+
+func TestRedactInputMasksSecretInBenignKey(t *testing.T) {
+	raw := json.RawMessage(`{"url":"https://x.com/cb?access_token=topsecret"}`)
+	out := redactInput(raw, 0)
+	if strings.Contains(out, "topsecret") {
+		t.Fatalf("secret in URL value leaked:\n%s", out)
+	}
+}
+
 func TestRenderTitleTruncates(t *testing.T) {
 	ev := ErrorEvent{Tool: "t", Message: strings.Repeat("x", 300)}
 	title := renderTitle(ev)

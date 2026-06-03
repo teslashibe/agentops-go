@@ -33,6 +33,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -48,6 +49,9 @@ type options struct {
 	workdir    string
 	promptFile string
 	dryRun     bool
+	depth      int
+	gitName    string
+	gitEmail   string
 }
 
 func main() {
@@ -70,6 +74,9 @@ func parseFlags() options {
 	flag.StringVar(&o.workdir, "workdir", os.Getenv("AGENTOPS_WORKDIR"), "checkout directory")
 	flag.StringVar(&o.promptFile, "prompt-file", "-", "prompt file ('-' reads stdin)")
 	flag.BoolVar(&o.dryRun, "dry-run", os.Getenv("AGENTOPS_DRY_RUN") == "true", "skip push and PR")
+	flag.IntVar(&o.depth, "depth", envInt("AGENTOPS_CLONE_DEPTH", 0), "git clone depth (0 = full history)")
+	flag.StringVar(&o.gitName, "git-name", envOr("AGENTOPS_GIT_NAME", "agentops-runner"), "git committer name")
+	flag.StringVar(&o.gitEmail, "git-email", envOr("AGENTOPS_GIT_EMAIL", "agentops-runner@users.noreply.github.com"), "git committer email")
 	flag.Parse()
 	return o
 }
@@ -101,7 +108,7 @@ func run(ctx context.Context, o options) error {
 	}
 
 	cloneURL := "https://github.com/" + strings.TrimSuffix(o.repo, ".git") + ".git"
-	if err := freshCheckout(ctx, cloneURL, o.base, o.workdir); err != nil {
+	if err := freshCheckout(ctx, cloneURL, o.base, o.workdir, o.depth); err != nil {
 		return err
 	}
 	if err := git(ctx, o.workdir, "checkout", "-b", o.branch); err != nil {
@@ -130,7 +137,12 @@ func run(ctx context.Context, o options) error {
 	if err := git(ctx, o.workdir, "add", "-A"); err != nil {
 		return err
 	}
-	if err := git(ctx, o.workdir, "commit", "-m", commitMessage(o.issue)); err != nil {
+	// Configure committer identity inline so the commit succeeds in a clean
+	// container with no global git config.
+	if err := git(ctx, o.workdir,
+		"-c", "user.name="+o.gitName,
+		"-c", "user.email="+o.gitEmail,
+		"commit", "-m", commitMessage(o.issue)); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
 	if o.dryRun {
@@ -149,7 +161,7 @@ func run(ctx context.Context, o options) error {
 	return nil
 }
 
-func freshCheckout(ctx context.Context, cloneURL, base, dir string) error {
+func freshCheckout(ctx context.Context, cloneURL, base, dir string, depth int) error {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 		// Existing checkout — fetch + hard reset to the latest base ref.
 		if err := git(ctx, dir, "fetch", "origin", base); err != nil {
@@ -163,8 +175,28 @@ func freshCheckout(ctx context.Context, cloneURL, base, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return git(ctx, "", "clone", "--depth", "50", "--branch", base, cloneURL, dir)
+	args := []string{"clone", "--branch", base}
+	if depth > 0 {
+		// Shallow clone is faster but can starve a fix that needs history;
+		// default (depth 0) clones full history for correctness.
+		args = append(args, "--depth", itoa(depth))
+	}
+	args = append(args, cloneURL, dir)
+	return git(ctx, "", args...)
 }
+
+func envInt(key string, def int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	if n, err := strconv.Atoi(raw); err == nil {
+		return n
+	}
+	return def
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
 
 func hasChanges(ctx context.Context, dir string) (bool, error) {
 	out, err := output(ctx, dir, "git", "status", "--porcelain")

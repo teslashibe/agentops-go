@@ -14,7 +14,7 @@ const maxTitleLen = 120
 // renderTitle builds a concise, deterministic issue title.
 func renderTitle(ev ErrorEvent) string {
 	tool := firstNonEmpty(ev.Tool, ev.Platform, "tool")
-	msg := firstLine(ev.Message)
+	msg := scrubText(firstLine(ev.Message))
 	title := fmt.Sprintf("[auto] %s: %s", tool, msg)
 	if len(title) > maxTitleLen {
 		title = title[:maxTitleLen-1] + "…"
@@ -37,7 +37,7 @@ func renderBody(ev ErrorEvent, fp string, now func() time.Time, redactBytes int)
 
 	b.WriteString("## Observed error\n")
 	b.WriteString("```\n")
-	b.WriteString(strings.TrimSpace(ev.Message))
+	b.WriteString(scrubText(strings.TrimSpace(ev.Message)))
 	b.WriteString("\n```\n\n")
 
 	b.WriteString("## Steps to reproduce\n")
@@ -73,7 +73,7 @@ func renderBody(ev ErrorEvent, fp string, now func() time.Time, redactBytes int)
 	if strings.TrimSpace(ev.Stack) != "" {
 		b.WriteString("## Stack / diagnostics\n")
 		b.WriteString("<details><summary>trace</summary>\n\n```\n")
-		b.WriteString(strings.TrimSpace(ev.Stack))
+		b.WriteString(scrubText(strings.TrimSpace(ev.Stack)))
 		b.WriteString("\n```\n\n</details>\n\n")
 	}
 
@@ -89,7 +89,7 @@ func dedupeComment(ev ErrorEvent, count int, now func() time.Time) string {
 	if ev.SessionID != "" {
 		fmt.Fprintf(&b, "- session: `%s`\n", ev.SessionID)
 	}
-	fmt.Fprintf(&b, "- message: `%s`\n", firstLine(ev.Message))
+	fmt.Fprintf(&b, "- message: `%s`\n", scrubText(firstLine(ev.Message)))
 	return b.String()
 }
 
