@@ -103,7 +103,7 @@ func (f *RESTFiler) do(ctx context.Context, method, path string, body, out any) 
 // false positive that would otherwise merge unrelated bugs).
 func (f *RESTFiler) Find(ctx context.Context, repo, fingerprint string) (*Issue, error) {
 	marker := fingerprintMarker + fingerprint
-	q := fmt.Sprintf(`repo:%s in:body "%s"`, repo, marker)
+	q := fmt.Sprintf(`repo:%s is:issue in:body "%s"`, repo, marker)
 	path := "/search/issues?per_page=20&q=" + url.QueryEscape(q)
 
 	var sr struct {
