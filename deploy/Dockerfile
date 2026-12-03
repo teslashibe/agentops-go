@@ -13,7 +13,7 @@
 # target repo, runs the agent, and opens a fix PR.
 
 # ---- build stage ----
-FROM golang:1.25 AS build
+FROM golang:1.26.11 AS build
 WORKDIR /src
 COPY go.mod go.sum* ./
 RUN go mod download
